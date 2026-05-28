@@ -6,8 +6,10 @@ from pathlib import Path
 
 from faster_whisper import WhisperModel
 
+AUDIO_EXTENSIONS = {
+    ".mp3", ".m4a", ".wav", ".aac", ".flac", ".ogg", ".webm", ".opus"
+}
 
-AUDIO_EXTENSIONS = {".mp3", ".m4a", ".wav", ".aac", ".flac", ".ogg"}
 
 
 def format_timestamp(seconds: float, srt: bool = False) -> str:
