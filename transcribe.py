@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import subprocess
 from pathlib import Path
 
 from faster_whisper import WhisperModel
@@ -10,6 +11,11 @@ AUDIO_EXTENSIONS = {
     ".mp3", ".m4a", ".wav", ".aac", ".flac", ".ogg", ".webm", ".opus"
 }
 
+MODEL_OPTIONS = {
+    "1": ("small", 0.20),
+    "2": ("medium", 0.45),
+    "3": ("large-v3", 1.00),
+}
 
 
 def format_timestamp(seconds: float, srt: bool = False) -> str:
@@ -26,6 +32,15 @@ def format_timestamp(seconds: float, srt: bool = False) -> str:
     return f"{hours:02}:{minutes:02}:{secs:02}"
 
 
+def format_duration(seconds: float) -> str:
+    minutes = seconds / 60
+
+    if minutes < 1:
+        return f"{seconds:.0f} sec"
+
+    return f"{minutes:.1f} min"
+
+
 def find_audio_files(input_path: Path) -> list[Path]:
     if input_path.is_file():
         return [input_path]
@@ -38,6 +53,41 @@ def find_audio_files(input_path: Path) -> list[Path]:
         )
 
     raise FileNotFoundError(f"Invoer bestaat niet: {input_path}")
+
+
+def get_duration_seconds(audio_file: Path) -> float:
+    result = subprocess.run(
+        [
+            "ffprobe",
+            "-v", "error",
+            "-show_entries", "format=duration",
+            "-of", "default=noprint_wrappers=1:nokey=1",
+            str(audio_file),
+        ],
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+
+    return float(result.stdout.strip())
+
+
+def choose_model(audio_files: list[Path]) -> str:
+    total_duration = sum(get_duration_seconds(file) for file in audio_files)
+
+    print("\nAudiolengte totaal:", format_duration(total_duration))
+    print("\nSchatting transcriptietijd per model:")
+
+    for key, (model_name, speed_factor) in MODEL_OPTIONS.items():
+        estimated_time = total_duration * speed_factor
+        print(f"{key}. {model_name:<8} ± {format_duration(estimated_time)}")
+
+    choice = input("\nKies model [1/2/3]: ").strip()
+
+    if choice not in MODEL_OPTIONS:
+        raise ValueError("Ongeldige keuze. Kies 1, 2 of 3.")
+
+    return MODEL_OPTIONS[choice][0]
 
 
 def write_txt(output_file: Path, audio_file: Path, segments, info) -> None:
@@ -93,7 +143,7 @@ def transcribe_file(
     beam_size: int,
     vad_filter: bool,
 ) -> None:
-    print(f"Transcriberen: {audio_file}")
+    print(f"\nTranscriberen: {audio_file}")
 
     segments_iter, info = model.transcribe(
         str(audio_file),
@@ -102,8 +152,20 @@ def transcribe_file(
         vad_filter=vad_filter,
     )
 
-    # Belangrijk: materialiseren, omdat segments een iterator is.
-    segments = list(segments_iter)
+    segments = []
+    last_reported = 0
+
+    for segment in segments_iter:
+        segments.append(segment)
+
+        progress = int((segment.end / info.duration) * 100)
+
+        if progress >= last_reported + 10:
+            print(
+                f"Voortgang: {progress}% "
+                f"({format_timestamp(segment.end)} / {format_timestamp(info.duration)})"
+            )
+            last_reported = progress
 
     output_dir.mkdir(parents=True, exist_ok=True)
 
@@ -116,6 +178,7 @@ def transcribe_file(
     if output_format in {"json", "all"}:
         write_json(output_dir / f"{audio_file.stem}.json", audio_file, segments, info)
 
+    print(f"Voortgang: 100% ({format_timestamp(info.duration)} / {format_timestamp(info.duration)})")
     print(f"Klaar: {audio_file.name}")
 
 
@@ -141,8 +204,8 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument(
         "-m",
         "--model",
-        default="large-v3",
-        help="Whisper-model. Bijvoorbeeld: small, medium, large-v3. Standaard: large-v3",
+        default="ask",
+        help="Whisper-model. Gebruik ask, small, medium of large-v3. Standaard: ask",
     )
 
     parser.add_argument(
@@ -197,7 +260,10 @@ def main() -> None:
         print(f"Geen audiobestanden gevonden in: {args.input}")
         return
 
-    print(f"Model laden: {args.model}")
+    if args.model == "ask":
+        args.model = choose_model(audio_files)
+
+    print(f"\nModel laden: {args.model}")
 
     model = WhisperModel(
         args.model,
